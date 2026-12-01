@@ -77,12 +77,17 @@
   };
 
   // ---------- Layout: the portrait framed inside the window ----------
+  function sizeCanvas(width, height, dpr) {
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
   function build() {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const W = window.innerWidth, H = window.innerHeight;
-    canvas.width = W * dpr; canvas.height = H * dpr;
+    sizeCanvas(W, H, dpr);
     canvas.style.width = W + "px"; canvas.style.height = H + "px";
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     stage = { x: 0, y: 0, w: W, h: H };
     if (!image) return;
 
@@ -443,6 +448,12 @@
     const motion = reduceMotion ? 0.2 : 1;
     const dark = theme === "dark";
     const S = stage;
+
+    // Pixel density can change without a window resize.
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (canvas.width !== Math.round(S.w * dpr) || canvas.height !== Math.round(S.h * dpr)) {
+      sizeCanvas(S.w, S.h, dpr);
+    }
 
     ctx.fillStyle = "#000";
     ctx.fillRect(0, 0, W, H);
