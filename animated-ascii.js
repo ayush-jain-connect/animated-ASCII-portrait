@@ -121,25 +121,43 @@
       return sum / n;
     };
 
-    // Background = transparent pixels, plus near-white pixels connected to the
-    // photo's border (flood fill), so plain white backdrops disappear too.
+    // Seed light backdrops from the upper border so light clothing can meet the lower edge.
+    const isTransparent = (c, r) => px[(r * cols + c) * 4 + 3] < 200;
     const isBackdrop = (c, r) => {
       const j = (r * cols + c) * 4;
-      if (px[j + 3] < 200) return true;
+      if (isTransparent(c, r)) return true;
       const sat = Math.max(px[j], px[j + 1], px[j + 2]) - Math.min(px[j], px[j + 1], px[j + 2]);
       return lumAt(c, r) > 0.8 && sat < 30;
     };
     const bgMask = new Uint8Array(cols * rows);
     const stack = [];
-    for (let c = 0; c < cols; c++) stack.push(c, 0, c, rows - 1);
-    for (let r = 0; r < rows; r++) stack.push(0, r, cols - 1, r);
-    while (stack.length) {
-      const r = stack.pop(), c = stack.pop();
-      if (c < 0 || r < 0 || c >= cols || r >= rows || bgMask[r * cols + c] || !isBackdrop(c, r)) continue;
-      bgMask[r * cols + c] = 1;
-      stack.push(c + 1, r, c - 1, r, c, r + 1, c, r - 1);
+    for (let c = 0; c < cols; c++) {
+      stack.push(c, 0);
+      if (isTransparent(c, rows - 1)) stack.push(c, rows - 1);
     }
-    const bgAt = (c, r) => c < 0 || r < 0 || c >= cols || r >= rows ? r < rows : bgMask[r * cols + c];
+    for (let r = 0; r < rows; r++) {
+      if (r < rows / 2 || isTransparent(0, r)) stack.push(0, r);
+      if (r < rows / 2 || isTransparent(cols - 1, r)) stack.push(cols - 1, r);
+    }
+    const fillBackdrop = (mask) => {
+      while (stack.length) {
+        const r = stack.pop(), c = stack.pop();
+        if (c < 0 || r < 0 || c >= cols || r >= rows || mask[r * cols + c] || !isBackdrop(c, r)) continue;
+        mask[r * cols + c] = 1;
+        stack.push(c + 1, r, c - 1, r, c, r + 1, c, r - 1);
+      }
+    };
+    fillBackdrop(bgMask);
+
+    // Keep the contrast reference from before the light clothing was restored.
+    const toneMask = bgMask.slice();
+    for (let c = 0; c < cols; c++) stack.push(c, rows - 1);
+    for (let r = Math.ceil(rows / 2); r < rows; r++) stack.push(0, r, cols - 1, r);
+    fillBackdrop(toneMask);
+
+    const bgAt = (c, r, mask) => c < 0 || r < 0 || c >= cols || r >= rows ? r < rows : mask[r * cols + c];
+    const touchesBackdrop = (c, r, mask) => bgAt(c, r, mask) || bgAt(c - 1, r, mask) ||
+      bgAt(c + 1, r, mask) || bgAt(c, r - 1, mask) || bgAt(c, r + 1, mask);
 
     const hand = settings.hand && settings.hand.length > 2 ? settings.hand : null;
     const fingers = (settings.fingers || []).map((line) => line.map(([x, y]) => [x * cols, y * rows]));
@@ -166,7 +184,7 @@
       for (let c = 0; c < cols; c++) {
         const i = (r * cols + c) * 4;
         // Skip the background, and trim one cell off its edge to remove halos.
-        if (bgAt(c, r) || bgAt(c - 1, r) || bgAt(c + 1, r) || bgAt(c, r - 1) || bgAt(c, r + 1)) continue;
+        if (touchesBackdrop(c, r, bgMask)) continue;
         const R = px[i], G = px[i + 1], B = px[i + 2];
         // Brightness, with local contrast boosted so hair strands and features pop.
         const base = lumAt(c, r);
@@ -174,7 +192,7 @@
         const inHand = hand && pointInPoly(c / cols, r / rows, hand);
         const lum = clamp(base + detail * 1.6, 0, 1);
 
-        const cell = { c, r, R, G, B, lum };
+        const cell = { c, r, R, G, B, lum, photoLum: base };
         // Face oval distance (1 = on the edge). Hair = darker cells outside the face.
         const fd = Math.hypot((c - fcx) / (face.w * cols), (r - fcy) / (face.h * rows));
         const onBody = (settings.body || []).some((poly) => pointInPoly(c / cols, r / rows, poly));
@@ -228,7 +246,8 @@
     }
 
     // Stretch the tones so the darkest 3% and brightest 3% use the full ramp.
-    const sorted = cells.map((k) => k.lum).sort((a, b) => a - b);
+    const toneReference = cells.filter(({ c, r }) => !touchesBackdrop(c, r, toneMask));
+    const sorted = (toneReference.length ? toneReference : cells).map((k) => k.lum).sort((a, b) => a - b);
     const lo = sorted[Math.floor(sorted.length * 0.03)] || 0, hi = sorted[Math.floor(sorted.length * 0.97)] || 1;
     for (const k of cells) if (!k.hand) k.lum = clamp((k.lum - lo) / (hi - lo || 1), 0, 1);
 
@@ -263,8 +282,8 @@
     }
 
     addFlyaways();
-    applyTheme();
     buildEyes();
+    applyTheme();
   }
 
   // Flyaway hairs: thin strands that reach out over the photo's white background.
@@ -334,11 +353,12 @@
   // Character + colour for every cell depend on the theme.
   function applyTheme() {
     document.body.dataset.theme = theme;
+    const dark = theme === "dark";
     for (const cell of cells) {
       const { lum, R, G, B } = cell;
-      // High contrast: shadows thin out, skin and highlights become bright solid glyphs.
-      const n = clamp(((theme === "dark" ? lum : 1 - lum) - 0.04) / 0.92, 0, 1);
-      // Dark hair still gets light strokes; edge characters get lighter so the outline dissolves.
+      // Use the sampled photo tone inside the eyelids to keep dark eye detail.
+      const tone = cell.eye ? lum + (cell.photoLum - lum) * smooth(0, 0.65, cell.eye.coverage) : lum;
+      const n = clamp(((dark ? tone : 1 - tone) - 0.04) / 0.92, 0, 1);
       const ink = (0.2 + 0.8 * Math.pow(n, 0.85)) * (0.45 + 0.55 * cell.fade);
       cell.ink = ink;
       cell.ch = cell.wisp || RAMP[clamp(Math.round(ink * (RAMP.length - 1)), 0, RAMP.length - 1)];
@@ -347,7 +367,7 @@
       const grey = (R + G + B) / 3, sat = 1.35;
       let r = grey + (R - grey) * sat, g = grey + (G - grey) * sat, b = grey + (B - grey) * sat;
       const m = Math.max(r, g, b, 1);
-      const value = theme === "dark" ? 120 + ink * 135 : 110 - ink * 100;
+      const value = dark ? 120 + ink * 135 : 110 - ink * 100;
       r = clamp((r / m) * value, 0, 255) | 0; g = clamp((g / m) * value, 0, 255) | 0; b = clamp((b / m) * value, 0, 255) | 0;
       cell.rgb = [r, g, b];
       cell.color = `rgb(${r},${g},${b})`;
@@ -500,14 +520,13 @@
       ctx.fillRect(mx - R * 1.3, my - R * 1.3, R * 2.6, R * 2.6);
     }
 
-    // Eyes follow the cursor (or wander when idle).
+    // Eyes follow the cursor and return to the photo's gaze when idle.
     const eyeMidX = offsetX + (eyes.length ? eyes.reduce((s, e) => s + e.cx, 0) / eyes.length : 0) * cellW;
     const eyeMidY = offsetY + (eyes.length ? eyes[0].cy : 0) * cellH;
-    const wanderX = Math.sin(t * 0.4) * 0.4, wanderY = Math.sin(t * 0.3) * 0.2;
-    const targetX = wanderX + (clamp((mx - eyeMidX) / 300, -1, 1) - wanderX) * pres;
-    const targetY = wanderY + (clamp((my - eyeMidY) / 300, -1, 1) - wanderY) * pres;
+    const targetX = clamp((mx - eyeMidX) / 300, -1, 1) * pres;
+    const targetY = clamp((my - eyeMidY) / 300, -1, 1) * pres;
     gaze.x += (targetX - gaze.x) * 0.08; gaze.y += (targetY - gaze.y) * 0.08;
-    const gazeCol = Math.round(gaze.x * 2), gazeRow = Math.round(gaze.y);
+    const gazeCol = Math.round(gaze.x), gazeRow = Math.round(gaze.y);
     const blink = blinkAmount(t);
     const wind = settings.wind || { x: 1, y: 0 };
     const chestX = offsetX + cols * cellW * 0.5;
