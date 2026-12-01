@@ -77,6 +77,12 @@
   };
 
   // ---------- Layout: the portrait framed inside the window ----------
+  function canvasDensity(width, height) {
+    // Allow native 3× rendering where the canvas can fit within the pixel budget.
+    const limit = width * height * 9 <= 8_000_000 ? 3 : 2;
+    return Math.min(window.devicePixelRatio || 1, limit);
+  }
+
   function sizeCanvas(width, height, dpr) {
     canvas.width = Math.round(width * dpr);
     canvas.height = Math.round(height * dpr);
@@ -84,8 +90,8 @@
   }
 
   function build() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const W = window.innerWidth, H = window.innerHeight;
+    const dpr = canvasDensity(W, H);
     sizeCanvas(W, H, dpr);
     canvas.style.width = W + "px"; canvas.style.height = H + "px";
     stage = { x: 0, y: 0, w: W, h: H };
@@ -470,7 +476,7 @@
     const S = stage;
 
     // Pixel density can change without a window resize.
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = canvasDensity(S.w, S.h);
     if (canvas.width !== Math.round(S.w * dpr) || canvas.height !== Math.round(S.h * dpr)) {
       sizeCanvas(S.w, S.h, dpr);
     }
@@ -705,18 +711,20 @@
     }
   }
 
-  // Glow: a blurred copy of the frame added on top, so the white characters bloom
-  // like a bright screen. Done at low resolution so it stays fast.
+  // Blur the glow copy on its own canvas so the portrait canvas stays unfiltered.
   const bloom = document.createElement("canvas");
   const bctx = bloom.getContext("2d");
   function drawBloom(W, H) {
     const bw = Math.ceil(W / 3), bh = Math.ceil(H / 3);
     if (bloom.width !== bw || bloom.height !== bh) { bloom.width = bw; bloom.height = bh; }
-    bctx.drawImage(canvas, 0, 0, bloom.width, bloom.height);
+    bctx.clearRect(0, 0, bw, bh);
+    bctx.save();
+    bctx.filter = "blur(1.67px)";
+    bctx.drawImage(canvas, 0, 0, bw, bh);
+    bctx.restore();
     ctx.save();
     ctx.globalCompositeOperation = "lighter";
     ctx.globalAlpha = 0.6;
-    ctx.filter = "blur(5px)";
     ctx.drawImage(bloom, 0, 0, W, H);
     ctx.restore();
   }
